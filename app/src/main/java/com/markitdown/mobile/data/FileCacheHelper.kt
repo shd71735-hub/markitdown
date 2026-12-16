@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import java.util.UUID
 
 data class StagedDocument(
@@ -20,6 +21,8 @@ object FileCacheHelper {
 
     private const val STAGING_DIR_NAME = "markitdown_staging"
     private const val COPY_BUFFER_SIZE = 16 * 1024
+
+    private val INVALID_FILENAME_CHARS = setOf('\\', '/', ':', '*', '?', '"', '<', '>', '|')
 
     private val EXTENSION_BY_MIME: Map<String, String> = mapOf(
         "application/pdf" to "pdf",
@@ -80,12 +83,12 @@ object FileCacheHelper {
             ?: "document"
 
         val baseName = sanitizeFileName(rawDisplayName?.takeIf { it.isNotBlank() } ?: fallbackName)
-        val existingExt = baseName.substringAfterLast('.', "").lowercase()
+        val existingExt = baseName.substringAfterLast('.', "").lowercase(Locale.ROOT)
             .takeIf { baseName.contains('.') && it.length in 1..10 && it.all(Char::isLetterOrDigit) }
 
         val inferredExt = existingExt
-            ?: EXTENSION_BY_MIME[detectedMime.lowercase()]
-            ?: MimeTypeMap.getSingleton().getExtensionFromMimeType(detectedMime.lowercase())
+            ?: EXTENSION_BY_MIME[detectedMime.lowercase(Locale.ROOT)]
+            ?: MimeTypeMap.getSingleton().getExtensionFromMimeType(detectedMime.lowercase(Locale.ROOT))
             ?: ""
 
         val finalDisplayName = if (existingExt != null || inferredExt.isBlank()) {
@@ -164,15 +167,22 @@ object FileCacheHelper {
         val kb = bytes / 1024.0
         val mb = kb / 1024.0
         return when {
-            mb >= 1.0 -> String.format("%.2f MB", mb)
-            kb >= 1.0 -> String.format("%.1f KB", kb)
+            mb >= 1.0 -> String.format(Locale.US, "%.2f MB", mb)
+            kb >= 1.0 -> String.format(Locale.US, "%.1f KB", kb)
             else -> "$bytes B"
         }
     }
 
     private fun sanitizeFileName(raw: String): String {
-        val cleaned = raw
-            .replace(Regex("[\\/:*?"<>|\p{Cntrl}]"), "_")
+        val cleaned = buildString(raw.length) {
+            for (ch in raw) {
+                if (ch in INVALID_FILENAME_CHARS || ch.isISOControl()) {
+                    append('_')
+                } else {
+                    append(ch)
+                }
+            }
+        }
             .trim()
             .trimStart('.')
         return cleaned.ifBlank { "document" }.take(120)
