@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,31 +20,40 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.OfflineBolt
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -54,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -71,6 +82,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private val SUPPORTED_FORMAT_TAGS = listOf(
     "PDF", "DOCX", "XLSX", "PPTX", "HTML", "CSV", "JSON", "XML", "EPUB", "TXT", "ZIP"
@@ -82,15 +97,18 @@ fun MarkItDownScreen(
     viewModel: MarkItDownViewModel
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val history by viewModel.history.collectAsState()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+
+    var showHistorySheet by rememberSaveable { mutableStateOf(false) }
 
     val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            viewModel.convertUri(uri)
+            viewModel.convertUri(uri, sourceLabel = "File Picker")
         }
     }
 
@@ -107,8 +125,28 @@ fun MarkItDownScreen(
     }
 
     val pickDocument: () -> Unit = {
-        // Using "*/*" avoids OEM file pickers graying out .epub, .csv, .json, or .xml files.
         openDocumentLauncher.launch(arrayOf("*/*"))
+    }
+
+    if (showHistorySheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showHistorySheet = false },
+            sheetState = sheetState
+        ) {
+            HistoryBottomSheetContent(
+                history = history,
+                onSelectItem = { item ->
+                    viewModel.openHistoryItem(item)
+                    showHistorySheet = false
+                },
+                onDeleteItem = viewModel::removeHistoryItem,
+                onClearAll = {
+                    viewModel.clearHistory()
+                    showHistorySheet = false
+                }
+            )
+        }
     }
 
     Scaffold(
@@ -125,6 +163,23 @@ fun MarkItDownScreen(
                     containerColor = MaterialTheme.colorScheme.surface
                 ),
                 actions = {
+                    if (history.isNotEmpty()) {
+                        IconButton(onClick = { showHistorySheet = true }) {
+                            BadgedBox(
+                                badge = {
+                                    Badge {
+                                        Text(history.size.toString())
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.History,
+                                    contentDescription = "Session conversion history"
+                                )
+                            }
+                        }
+                    }
+
                     if (uiState is MarkItDownUiState.Success || uiState is MarkItDownUiState.Error) {
                         IconButton(onClick = pickDocument) {
                             Icon(
@@ -151,7 +206,12 @@ fun MarkItDownScreen(
         ) {
             when (val state = uiState) {
                 is MarkItDownUiState.Idle -> {
-                    IdleContent(onPickDocument = pickDocument)
+                    IdleContent(
+                        recentHistory = history.take(3),
+                        onPickDocument = pickDocument,
+                        onOpenHistoryItem = viewModel::openHistoryItem,
+                        onShowAllHistory = { showHistorySheet = true }
+                    )
                 }
 
                 is MarkItDownUiState.Converting -> {
@@ -192,7 +252,10 @@ fun MarkItDownScreen(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun IdleContent(
-    onPickDocument: () -> Unit
+    recentHistory: List<ConversionHistoryItem>,
+    onPickDocument: () -> Unit,
+    onOpenHistoryItem: (ConversionHistoryItem) -> Unit,
+    onShowAllHistory: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -229,7 +292,7 @@ private fun IdleContent(
         Spacer(modifier = Modifier.height(8.dp))
 
         Text(
-            text = "Runs Microsoft MarkItDown locally on your device. No internet connection or cloud upload required.",
+            text = "Runs Microsoft MarkItDown locally on your device. Select a file below or share directly from WhatsApp, Telegram, or any file manager.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
@@ -251,7 +314,7 @@ private fun IdleContent(
             Text("Select Document")
         }
 
-        Spacer(modifier = Modifier.height(28.dp))
+        Spacer(modifier = Modifier.height(24.dp))
 
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -298,6 +361,56 @@ private fun IdleContent(
                 }
             }
         }
+
+        if (recentHistory.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(16.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Recent This Session",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 4.dp)
+                        )
+                        TextButton(onClick = onShowAllHistory) {
+                            Text("View All")
+                        }
+                    }
+
+                    recentHistory.forEachIndexed { index, item ->
+                        if (index > 0) {
+                            HorizontalDivider()
+                        }
+                        ListItem(
+                            modifier = Modifier.clickable { onOpenHistoryItem(item) },
+                            headlineContent = {
+                                Text(
+                                    text = item.fileName,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            supportingContent = {
+                                Text(
+                                    text = "${formatCount(item.charCount)} chars • ~${formatCount(item.estimatedTokens)} tokens • ${formatTime(item.convertedAtMillis)}",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -328,10 +441,13 @@ private fun ConvertingContent(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
-        if (state.fileSizeLabel.isNotBlank()) {
+        val detail = listOf(state.sourceLabel, state.fileSizeLabel)
+            .filter { it.isNotBlank() }
+            .joinToString(" • ")
+        if (detail.isNotBlank()) {
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = state.fileSizeLabel,
+                text = detail,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -348,7 +464,7 @@ private fun SuccessContent(
     onShare: () -> Unit,
     onSave: () -> Unit
 ) {
-    var isEditMode by rememberSaveable(state.fileName) { mutableStateOf(false) }
+    var isEditMode by rememberSaveable(state.historyId) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -356,56 +472,72 @@ private fun SuccessContent(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Source metadata & mode toggle row
+        // Source metadata, character/word/token stats & View/Edit toggle
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceVariant
             )
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = state.fileName,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = buildString {
-                            append("Converted in ${state.elapsedMs} ms")
-                            if (state.isEdited) append(" • Edited")
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = state.fileName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = buildString {
+                                append("${state.sourceLabel} • ${state.elapsedMs} ms")
+                                if (state.isEdited) append(" • Edited")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (state.isEdited) {
-                        IconButton(onClick = onResetEdits) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (state.isEdited) {
+                            IconButton(onClick = onResetEdits) {
+                                Icon(
+                                    imageVector = Icons.Outlined.RestartAlt,
+                                    contentDescription = "Reset edits"
+                                )
+                            }
+                        }
+                        TextButton(onClick = { isEditMode = !isEditMode }) {
                             Icon(
-                                imageVector = Icons.Outlined.RestartAlt,
-                                contentDescription = "Reset edits"
+                                imageVector = if (isEditMode) Icons.Outlined.Visibility else Icons.Outlined.Edit,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
                             )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (isEditMode) "View" else "Edit")
                         }
                     }
-                    TextButton(onClick = { isEditMode = !isEditMode }) {
-                        Icon(
-                            imageVector = if (isEditMode) Icons.Outlined.Visibility else Icons.Outlined.Edit,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (isEditMode) "View" else "Edit")
-                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    MetricBadge(label = "Chars", value = formatCount(state.charCount))
+                    MetricBadge(label = "Words", value = formatCount(state.wordCount))
+                    MetricBadge(label = "Est. Tokens", value = "~${formatCount(state.estimatedTokens)}")
                 }
             }
         }
@@ -490,6 +622,105 @@ private fun SuccessContent(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Save .md")
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricBadge(
+    label: String,
+    value: String
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = "$label:",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+
+@Composable
+private fun HistoryBottomSheetContent(
+    history: List<ConversionHistoryItem>,
+    onSelectItem: (ConversionHistoryItem) -> Unit,
+    onDeleteItem: (String) -> Unit,
+    onClearAll: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 24.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Conversion History (${history.size})",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (history.isNotEmpty()) {
+                TextButton(onClick = onClearAll) {
+                    Text("Clear All")
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        if (history.isEmpty()) {
+            Text(
+                text = "No documents converted in this session yet.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 24.dp)
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                items(history, key = { it.id }) { item ->
+                    ListItem(
+                        modifier = Modifier.clickable { onSelectItem(item) },
+                        headlineContent = {
+                            Text(
+                                text = item.fileName,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        supportingContent = {
+                            Text(
+                                text = "${item.sourceLabel} • ${formatCount(item.charCount)} chars • ~${formatCount(item.estimatedTokens)} tokens • ${formatTime(item.convertedAtMillis)}",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        trailingContent = {
+                            IconButton(onClick = { onDeleteItem(item.id) }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Remove from history"
+                                )
+                            }
+                        }
+                    )
+                    HorizontalDivider()
+                }
             }
         }
     }
@@ -591,6 +822,13 @@ private fun ErrorContent(
             Text("Choose Another Document")
         }
     }
+}
+
+private fun formatCount(value: Int): String = NumberFormat.getIntegerInstance(Locale.US).format(value)
+
+private fun formatTime(epochMillis: Long): String {
+    val formatter = SimpleDateFormat("HH:mm", Locale.getDefault())
+    return formatter.format(Date(epochMillis))
 }
 
 private fun copyToClipboard(context: Context, text: String) {

@@ -13,17 +13,26 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 class MarkItDownViewModel(
     application: Application
 ) : AndroidViewModel(application) {
 
+    companion object {
+        private const val MAX_HISTORY_ITEMS = 20
+    }
+
     private val repository = MarkItDownRepository()
 
     private val _uiState = MutableStateFlow<MarkItDownUiState>(MarkItDownUiState.Idle)
     val uiState: StateFlow<MarkItDownUiState> = _uiState.asStateFlow()
+
+    private val _history = MutableStateFlow<List<ConversionHistoryItem>>(emptyList())
+    val history: StateFlow<List<ConversionHistoryItem>> = _history.asStateFlow()
 
     private var conversionJob: Job? = null
 
@@ -33,12 +42,13 @@ class MarkItDownViewModel(
         }
     }
 
-    fun convertUri(uri: Uri) {
+    fun convertUri(uri: Uri, sourceLabel: String = "File Picker") {
         conversionJob?.cancel()
         conversionJob = viewModelScope.launch {
             _uiState.value = MarkItDownUiState.Converting(
                 fileName = "Reading document…",
-                fileSizeLabel = ""
+                fileSizeLabel = "",
+                sourceLabel = sourceLabel
             )
 
             var staged: StagedDocument? = null
@@ -49,16 +59,33 @@ class MarkItDownViewModel(
 
                 _uiState.value = MarkItDownUiState.Converting(
                     fileName = staged.displayName,
-                    fileSizeLabel = FileCacheHelper.formatFileSize(staged.sizeBytes)
+                    fileSizeLabel = FileCacheHelper.formatFileSize(staged.sizeBytes),
+                    sourceLabel = sourceLabel
                 )
 
                 when (val result = repository.convertDocument(staged)) {
                     is ConversionResult.Success -> {
-                        _uiState.value = MarkItDownUiState.Success(
+                        val historyItem = ConversionHistoryItem(
+                            id = UUID.randomUUID().toString(),
                             fileName = staged.displayName,
                             markdown = result.markdown,
                             originalMarkdown = result.markdown,
-                            elapsedMs = result.elapsedMs
+                            elapsedMs = result.elapsedMs,
+                            sourceLabel = sourceLabel,
+                            convertedAtMillis = System.currentTimeMillis()
+                        )
+
+                        _history.update { currentList ->
+                            (listOf(historyItem) + currentList).take(MAX_HISTORY_ITEMS)
+                        }
+
+                        _uiState.value = MarkItDownUiState.Success(
+                            historyId = historyItem.id,
+                            fileName = historyItem.fileName,
+                            markdown = historyItem.markdown,
+                            originalMarkdown = historyItem.originalMarkdown,
+                            elapsedMs = historyItem.elapsedMs,
+                            sourceLabel = historyItem.sourceLabel
                         )
                     }
                     is ConversionResult.Failure -> {
@@ -90,6 +117,11 @@ class MarkItDownViewModel(
         val current = _uiState.value
         if (current is MarkItDownUiState.Success) {
             _uiState.value = current.copy(markdown = updatedText)
+            _history.update { items ->
+                items.map { item ->
+                    if (item.id == current.historyId) item.copy(markdown = updatedText) else item
+                }
+            }
         }
     }
 
@@ -97,7 +129,36 @@ class MarkItDownViewModel(
         val current = _uiState.value
         if (current is MarkItDownUiState.Success) {
             _uiState.value = current.copy(markdown = current.originalMarkdown)
+            _history.update { items ->
+                items.map { item ->
+                    if (item.id == current.historyId) {
+                        item.copy(markdown = item.originalMarkdown)
+                    } else {
+                        item
+                    }
+                }
+            }
         }
+    }
+
+    fun openHistoryItem(item: ConversionHistoryItem) {
+        conversionJob?.cancel()
+        _uiState.value = MarkItDownUiState.Success(
+            historyId = item.id,
+            fileName = item.fileName,
+            markdown = item.markdown,
+            originalMarkdown = item.originalMarkdown,
+            elapsedMs = item.elapsedMs,
+            sourceLabel = item.sourceLabel
+        )
+    }
+
+    fun removeHistoryItem(id: String) {
+        _history.update { items -> items.filterNot { it.id == id } }
+    }
+
+    fun clearHistory() {
+        _history.value = emptyList()
     }
 
     fun resetToIdle() {
