@@ -1,4 +1,4 @@
-name: Build MarkItDown Mobile Debug APK
+name: Build MarkItDown Mobile APK
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-debug-apk:
+  build-slim-apk:
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -17,7 +17,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: "17"
@@ -46,16 +46,17 @@ jobs:
           fi
           chmod +x gradlew
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+      - name: Build Slim Release APK (R8 Minified + Compressed)
+        run: ./gradlew :app:assembleRelease --stacktrace
 
       - name: Report APK size
-        run: ls -lh app/build/outputs/apk/debug/*.apk
+        run: ls -lh app/build/outputs/apk/release/*.apk
 
-      - name: Upload Debug APK Artifact
+      - name: Upload Slim APK Artifact (Max Compression)
         uses: actions/upload-artifact@v4
         with:
-          name: markitdown-mobile-debug-arm64-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: markitdown-mobile-slim-arm64-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          compression-level: 9
           if-no-files-found: error
           retention-days: 14
