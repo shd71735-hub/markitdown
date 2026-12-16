@@ -20,14 +20,17 @@ android {
 
         ndk {
             // Target modern 64-bit ARM Android phones to keep APK size compact.
-            // Add "x86_64" if you need to run on an x86_64 Android emulator.
             abiFilters += listOf("arm64-v8a")
         }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // Shrink unused Kotlin/Compose/material-icons-extended code & resources
+            // and sign with the debug keystore for direct personal installation.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -53,6 +56,11 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // Deflate-compress native .so libraries (Python, lxml, Pillow, cryptography)
+            // inside the APK to dramatically reduce download size.
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -64,13 +72,16 @@ chaquopy {
         version = "3.11"
 
         pip {
-            // Install lightweight Android-safe shims first to satisfy markitdown & pdfplumber
-            // without pulling desktop-only native C++ binaries (onnxruntime, pypdfium2).
+            // Lightweight Android-safe shims satisfying markitdown & pdfplumber
+            // without desktop-only native C++ binaries (onnxruntime, pypdfium2).
             install(file("python_stubs/magika-0.6.2-py3-none-any.whl").absolutePath)
             install(file("python_stubs/pypdfium2-5.13.0-py3-none-any.whl").absolutePath)
 
-            // Microsoft MarkItDown with lightweight offline document extras (no audio/ML/Azure).
-            install("markitdown[pdf,docx,xlsx,pptx]==0.1.10")
+            // Microsoft MarkItDown with PDF, DOCX, PPTX extras.
+            // XLSX is handled by our lightweight pure-Python openpyxl converter
+            // in converter.py, avoiding ~30 MB of pandas + numpy native binaries.
+            install("markitdown[pdf,docx,pptx]==0.1.10")
+            install("openpyxl")
         }
     }
 }

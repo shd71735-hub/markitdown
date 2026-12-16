@@ -1,8 +1,9 @@
 """Offline document-to-Markdown conversion bridge for MarkItDown Mobile.
 
 This module is invoked from Kotlin via Chaquopy on a background IO dispatcher.
-It safely wraps Microsoft's MarkItDown library and returns structured JSON
-responses so Kotlin can display clear, human-readable messages on failure.
+It safely wraps Microsoft's MarkItDown library and registers a lightweight
+pure-Python openpyxl converter for .xlsx spreadsheets (eliminating ~30 MB of
+pandas + numpy native binaries from the APK).
 """
 
 from __future__ import annotations
@@ -13,9 +14,10 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from typing import Optional
+from typing import Any, BinaryIO, List, Optional
 
-from markitdown import MarkItDown, StreamInfo
+import openpyxl
+from markitdown import DocumentConverter, DocumentConverterResult, MarkItDown, StreamInfo
 from markitdown._exceptions import (
     FileConversionException,
     MissingDependencyException,
@@ -28,13 +30,86 @@ _LOCK = threading.Lock()
 _CONVERTER_INSTANCE: Optional[MarkItDown] = None
 
 
+def _escape_md_cell(value: Any) -> str:
+    if value is None:
+        return ""
+    text = str(value).replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("|", "\\|").replace("\n", "<br>")
+    return text.strip()
+
+
+class OpenpyxlXlsxConverter(DocumentConverter):
+    """Lightweight pure-Python .xlsx -> Markdown table converter (no pandas/numpy)."""
+
+    _ACCEPTED_MIMES = (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+    def accepts(
+        self,
+        file_stream: BinaryIO,
+        stream_info: StreamInfo,
+        **kwargs: Any,
+    ) -> bool:
+        ext = (stream_info.extension or "").lower()
+        mime = (stream_info.mimetype or "").lower()
+        return ext == ".xlsx" or any(mime.startswith(p) for p in self._ACCEPTED_MIMES)
+
+    def convert(
+        self,
+        file_stream: BinaryIO,
+        stream_info: StreamInfo,
+        **kwargs: Any,
+    ) -> DocumentConverterResult:
+        wb = openpyxl.load_workbook(file_stream, read_only=True, data_only=True)
+        sections: List[str] = []
+        try:
+            for sheet_name in wb.sheetnames:
+                ws = wb[sheet_name]
+                rows: List[List[str]] = []
+                max_cols = 0
+
+                for raw_row in ws.iter_rows(values_only=True):
+                    cells = [_escape_md_cell(c) for c in raw_row]
+                    while cells and cells[-1] == "":
+                        cells.pop()
+                    if any(cells):
+                        rows.append(cells)
+                        if len(cells) > max_cols:
+                            max_cols = len(cells)
+
+                if not rows or max_cols == 0:
+                    continue
+
+                padded = [r + [""] * (max_cols - len(r)) for r in rows]
+                header = padded[0]
+                separator = ["---"] * max_cols
+                lines = [
+                    f"## {sheet_name}",
+                    "",
+                    "| " + " | ".join(header) + " |",
+                    "| " + " | ".join(separator) + " |",
+                ]
+                for body_row in padded[1:]:
+                    lines.append("| " + " | ".join(body_row) + " |")
+                sections.append("\n".join(lines))
+        finally:
+            wb.close()
+
+        return DocumentConverterResult(markdown="\n\n".join(sections))
+
+
 def _get_converter() -> MarkItDown:
     """Return a lazily initialized offline MarkItDown singleton."""
     global _CONVERTER_INSTANCE
     if _CONVERTER_INSTANCE is None:
         with _LOCK:
             if _CONVERTER_INSTANCE is None:
-                _CONVERTER_INSTANCE = MarkItDown(enable_plugins=False)
+                md = MarkItDown(enable_plugins=False)
+                # Higher priority (-1.0 < 0.0) so .xlsx files (standalone or inside .zip)
+                # use our lightweight openpyxl converter instead of pandas.
+                md.register_converter(OpenpyxlXlsxConverter(), priority=-1.0)
+                _CONVERTER_INSTANCE = md
     return _CONVERTER_INSTANCE
 
 
@@ -71,19 +146,7 @@ def convert_file(
     extension: str = "",
     display_name: str = "",
 ) -> str:
-    """Convert a local staged document file into Markdown and return JSON.
-
-    Args:
-        file_path: Absolute path to the staged file inside Android's app cache.
-        mime_type: Optional MIME type reported by Android's ContentResolver.
-        extension: Optional file extension (with or without leading dot).
-        display_name: Optional original file name for StreamInfo metadata.
-
-    Returns:
-        JSON string with keys:
-        - Success: {"ok": true, "markdown": "...", "title": "...", "elapsed_ms": int}
-        - Failure: {"ok": false, "error": "...", "error_type": "...", "detail": "..."}
-    """
+    """Convert a local staged document file into Markdown and return JSON."""
     started = time.perf_counter()
 
     if not file_path or not os.path.isfile(file_path):
@@ -111,7 +174,6 @@ def convert_file(
     resolved_ext = _normalize_extension(file_path, extension)
     resolved_mime = (mime_type or "").strip().lower() or None
     if resolved_mime == "application/octet-stream":
-        # Avoid letting generic octet-stream override a known extension
         resolved_mime = None
     resolved_name = (display_name or "").strip() or os.path.basename(file_path)
 
