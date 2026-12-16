@@ -1,0 +1,63 @@
+name: Extract Update ZIP
+
+on:
+  push:
+    branches: [ "main", "master" ]
+    paths:
+      - "update_phase_*.zip"
+      - "update_*.zip"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  extract-and-commit:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract uploaded ZIP archives and clean up
+        run: |
+          shopt -s nullglob
+          ZIPS=(update_phase_*.zip update_*.zip)
+
+          if [ ${#ZIPS[@]} -eq 0 ]; then
+            echo "No update_*.zip files found in repository root. Nothing to do."
+            exit 0
+          fi
+
+          # Deduplicate list in case both globs match the same file
+          mapfile -t UNIQUE_ZIPS < <(printf '%s\n' "${ZIPS[@]}" | sort -u)
+
+          for zip_file in "${UNIQUE_ZIPS[@]}"; do
+            echo "Extracting $zip_file..."
+            unzip -o "$zip_file" -d . -x ".github/workflows/*"
+            rm -f "$zip_file"
+          done
+
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+          fi
+
+      - name: Commit and push extracted files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+          if [ -f gradlew ]; then
+            git update-index --chmod=+x gradlew
+          fi
+
+          if git diff --cached --quiet; then
+            echo "No file changes to commit."
+            exit 0
+          fi
+
+          git commit -m "chore: extract and apply update ZIP package"
+          git push
